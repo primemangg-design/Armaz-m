@@ -43,6 +43,36 @@ for bid, tex in (('overgrown_stairs', 'overgrown_planks'), ('overgrown_stone_sta
         'description': {'identifier': f'ovbu:{bid}'}, 'tags': ['crafting_table'], 'pattern': [r.ljust(wd) for r in rec['pattern']],
         'key': {'A': {'item': ing}}, 'unlock': [{'item': ing}], 'result': {'item': f'ovbu:{bid}', 'count': rec['result']['count']}}})
     lines.append(f'tile.ovbu:{bid}.name={EN["block.overgrown_vegetation." + bid]}\n')
+# bancada de pesquisa e instrumentos (texturas do jogo base, como no Java)
+TT_ = json.load(open(RP + '/textures/terrain_texture.json'))
+def tex(n, p):
+    TT_['texture_data'][n] = {'textures': 'textures/blocks/' + p}; return {'texture': n, 'render_method': 'alpha_test'}
+top, side, bot = tex('ovbu_bench_top', 'fletcher_table_top'), tex('ovbu_bench_side', 'fletcher_table_side1'), tex('ovbu_bench_bottom', 'planks_birch')
+cop, gla = tex('ovbu_lens_end', 'copper_block'), tex('ovbu_lens_side', 'glass')
+cal, ame = tex('ovbu_res_end', 'calcite'), tex('ovbu_res_side', 'budding_amethyst')
+w(RP + '/textures/terrain_texture.json', TT_)
+for bid, mats, comp in (('research_bench', {'*': side, 'up': top, 'down': bot}, {'ovbu:bench': {}}),
+                        ('research_lens', {'*': gla, 'up': cop, 'down': cop}, {}), ('ley_resonator', {'*': ame, 'up': cal, 'down': cal}, {})):
+    w(f'{BP}/blocks/{bid}.json', {'format_version': '1.21.130', 'minecraft:block': {
+        'description': {'identifier': f'ovbu:{bid}', 'menu_category': {'category': 'construction'}},
+        'components': {'minecraft:geometry': 'minecraft:geometry.full_block', 'minecraft:material_instances': mats,
+                       'minecraft:destructible_by_mining': {'seconds_to_destroy': 1.5}, 'minecraft:destructible_by_explosion': {'explosion_resistance': 3}, **comp}}})
+    rec = json.load(open(f'{J}/data/overgrown_vegetation/recipes/{bid}.json'))
+    wd = max(map(len, rec['pattern']))
+    keys = {k: ({'tag': v['tag']} if 'tag' in v else {'item': v['item'].replace('overgrown_vegetation:', 'ovbu:')}) for k, v in rec['key'].items()}
+    w(f'{BP}/recipes/{bid}.json', {'format_version': '1.21.100', 'minecraft:recipe_shaped': {
+        'description': {'identifier': f'ovbu:{bid}'}, 'tags': ['crafting_table'], 'pattern': [r.ljust(wd) for r in rec['pattern']],
+        'key': keys, 'unlock': [{'item': next(v['item'] for v in keys.values() if 'item' in v)}], 'result': {'item': f'ovbu:{bid}'}}})
+    lines.append(f'tile.ovbu:{bid}.name={EN["block.overgrown_vegetation." + bid]}\n')
+# criaturas em horda passam a perseguir jogadores de longe
+for f_ in os.listdir(BP + '/entities'):
+    e_ = json.load(open(f'{BP}/entities/{f_}', encoding='utf-8')); m_ = e_['minecraft:entity']
+    if 'minecraft:behavior.nearest_attackable_target' not in m_['components']: continue
+    m_.setdefault('component_groups', {})['ovbu:horde'] = {'minecraft:follow_range': {'value': 48, 'max': 48},
+        'minecraft:behavior.nearest_attackable_target': {'priority': 2, 'must_see': False, 'within_radius': 48,
+            'entity_types': [{'filters': {'test': 'is_family', 'subject': 'other', 'value': 'player'}, 'max_dist': 48}]}}
+    m_.setdefault('events', {})['ovbu:horde'] = {'add': {'component_groups': ['ovbu:horde']}}
+    w(f'{BP}/entities/{f_}', e_)
 open(RP + '/texts/en_US.lang', 'a', encoding='utf-8').write(''.join(lines))
 for p in (RP, BP):
     m = json.load(open(p + '/manifest.json', encoding='utf-8')); m['header']['min_engine_version'] = [1, 21, 130]; w(p + '/manifest.json', m)

@@ -351,6 +351,10 @@ world.afterEvents.playerInteractWithBlock.subscribe((ev) => {
   if (system.currentTick - (cooldown.get(p.id) ?? -100) < 20) return;
   cooldown.set(p.id, system.currentTick);
   const loc = ev.block.location;
+  if (id === NS + ":wither_draught" && !rs().done.includes("t2_wither")) {
+    p.sendMessage(msg("§c", { translate: "ovbu.ui.requires", with: { rawtext: [tr("research"), ] } }, ": ", { translate: "item.ovbu:wither_draught" }));
+    return;
+  }
   if (id === NS + ":spore") {
     if (addFocus(p.dimension, loc)) {
       p.sendMessage(msg("§2", tr("spreading")));
@@ -391,7 +395,7 @@ const tr = (k, ...w) => (w.length ? { translate: "ovbu.ui." + k, with: w.map(Str
 // junta textos, traduções e cores numa só mensagem
 const msg = (...parts) => ({ rawtext: parts.map((x) => (typeof x === "string" ? { text: x } : x)) });
 const PHASE_AT = [0, 1, 2500, 12000]; // blocos tomados para chegar em cada fase
-let taken = 0, opt = { quakes: true, attacks: true, mobs: 1 };
+let taken = 0, opt = { quakes: true, attacks: true, mobs: 1, hordes: true };
 const phase = () => PHASE_AT.reduce((p, v, i) => (taken >= v ? i : p), 0);
 const saveSys = () => world.setDynamicProperty(NS + ":sys", JSON.stringify({ taken, opt }));
 function loadSys() {
@@ -468,15 +472,17 @@ async function settings(p) {
     .button(msg(tr("natural"), onOff(natural)), "textures/items/ovbu_spore")
     .button(msg(tr("quakes"), onOff(opt.quakes)), "textures/items/ovbu_spore_meter")
     .button(msg(tr("attacks"), onOff(opt.attacks)), "textures/items/ovbu_conduit_sword")
+    .button(msg(tr("hordes"), onOff(opt.hordes)), "textures/items/ovbu_egg_falcimnes")
     .button(tr("back"))
     .show(p);
   if (r.canceled) return;
-  if (r.selection === 5) return menu(p);
+  if (r.selection === 6) return menu(p);
   if (r.selection === 0) speed = (speed % 3) + 1;
   else if (r.selection === 1) opt.mobs = (opt.mobs + 1) % 3;
   else if (r.selection === 2) natural = !natural;
   else if (r.selection === 3) opt.quakes = !opt.quakes;
-  else opt.attacks = !opt.attacks;
+  else if (r.selection === 4) opt.attacks = !opt.attacks;
+  else opt.hordes = !opt.hordes;
   save(); saveSys();
   return settings(p);
 }
@@ -609,3 +615,124 @@ world.afterEvents.entityHurt.subscribe((ev) => {
   const hp = e.getComponent("minecraft:health");
   if (hp && hp.currentValue > 0) hp.setCurrentValue(Math.min(hp.effectiveMax, hp.currentValue + ev.damage * Math.min(0.3, kills * 0.02)));
 });
+
+// ---------- Pesquisa (árvore do mod; a energia ley ainda não existe, então só leva tempo) ----------
+const blockName = (id) => ({ translate: `tile.${NS}:${id}.name` });
+const itemName = (id) => ({ translate: `item.${NS}:${id}` });
+const NODES = [
+  { id: "bench", name: blockName("research_bench"), icon: "textures/items/ovbu_spore_meter", need: [], cost: [], ticks: 0, near: [] },
+  { id: "t1_fiber", name: tr("nfiber"), icon: "textures/items/ovbu_plant_fiber", need: ["bench"], cost: [["plant_fiber", 4]], ticks: 2000, near: [] },
+  { id: "t2_lens", name: blockName("research_lens"), icon: "textures/items/ovbu_dormancy_sac", need: ["t1_fiber"], cost: [["dormancy_sac", 1], ["plant_fiber", 2]], ticks: 2000, near: [] },
+  { id: "t2_wither", name: itemName("wither_draught"), icon: "textures/items/ovbu_wither_draught", need: ["t2_lens"], cost: [["spore_sac", 2], ["dormancy_sac", 1]], ticks: 6000, near: ["research_lens"] },
+  { id: "t2_ore", name: tr("nore"), icon: "textures/items/ovbu_raw_fungal_metal", need: ["t2_lens"], cost: [["raw_fungal_metal", 3]], ticks: 6000, near: ["research_lens"] },
+  { id: "t3_resonator", name: blockName("ley_resonator"), icon: "textures/items/ovbu_fungal_metal_ingot", need: ["t2_ore"], cost: [["raw_fungal_metal", 2], ["spore_eater_mushroom", 1]], ticks: 6000, near: ["research_lens"] },
+];
+const rs = () => JSON.parse(world.getDynamicProperty(NS + ":research") ?? '{"done":["bench"]}');
+const rsSave = (v) => world.setDynamicProperty(NS + ":research", JSON.stringify(v));
+const invOf = (p) => p.getComponent("minecraft:inventory").container;
+function count(p, id) {
+  const c = invOf(p); let n = 0;
+  for (let i = 0; i < c.size; i++) { const it = c.getItem(i); if (it?.typeId === id) n += it.amount; }
+  return n;
+}
+function take(p, id, n) {
+  const c = invOf(p);
+  for (let i = 0; i < c.size && n > 0; i++) {
+    const it = c.getItem(i);
+    if (it?.typeId !== id) continue;
+    if (it.amount > n) { it.amount -= n; c.setItem(i, it); n = 0; } else { n -= it.amount; c.setItem(i, undefined); }
+  }
+}
+const hasNear = (dim, l, id) => {
+  for (let x = -4; x <= 4; x++) for (let y = -2; y <= 2; y++) for (let z = -4; z <= 4; z++)
+    if (blockAt(dim, l.x + x, l.y + y, l.z + z)?.typeId === NS + ":" + id) return true;
+  return false;
+};
+const materialName = (id) => (id === "spore_eater_mushroom" ? blockName(id) : itemName(id));
+
+async function research(p, bench) {
+  const st = rs();
+  const f = form(tr("research"), "");
+  NODES.forEach((n) => {
+    const mark = st.done.includes(n.id) ? "§a✔ " : st.active?.id === n.id ? `§e${Math.floor(100 - (100 * st.active.left) / n.ticks)}% ` : n.need.every((x) => st.done.includes(x)) ? "§f" : "§8";
+    f.button(msg(mark, n.name), n.icon);
+  });
+  const r = await f.show(p);
+  if (r.canceled) return;
+  const n = NODES[r.selection];
+  const done = st.done.includes(n.id);
+  const parts = [n.name, "\n\n"];
+  n.cost.forEach(([id, q]) => parts.push(count(p, NS + ":" + id) >= q ? "§a" : "§c", materialName(id), ` ${count(p, NS + ":" + id)}/${q}§r\n`));
+  const req = NODES.find((x) => x.id === n.need[0]);
+  if (req && !st.done.includes(req.id)) parts.push("§c", { translate: "ovbu.ui.requires", with: { rawtext: [req.name] } }, "§r\n");
+  n.near.forEach((id) => parts.push("§7", { translate: "ovbu.ui.near", with: { rawtext: [blockName(id)] } }, "§r\n"));
+  if (done) parts.push("§a", tr("rdone"));
+  const f2 = form(n.name, msg(...parts));
+  const can = !done && !st.active;
+  if (can) f2.button(tr("start"), n.icon);
+  const r2 = await f2.button(tr("back")).show(p);
+  if (r2.canceled) return;
+  if (can && r2.selection === 0) {
+    const fail = (m) => p.sendMessage(msg("§c", m));
+    if (req && !st.done.includes(req.id)) return fail({ translate: "ovbu.ui.requires", with: { rawtext: [req.name] } });
+    const miss = n.near.find((id) => !hasNear(p.dimension, bench, id));
+    if (miss) return fail({ translate: "ovbu.ui.near", with: { rawtext: [blockName(miss)] } });
+    const now = rs();
+    if (now.active || n.cost.some(([id, q]) => count(p, NS + ":" + id) < q)) return fail(tr("missing"));
+    n.cost.forEach(([id, q]) => take(p, NS + ":" + id, q));
+    now.active = { id: n.id, left: n.ticks, d: p.dimension.id, x: bench.x, y: bench.y, z: bench.z };
+    rsSave(now);
+  }
+  return research(p, bench);
+}
+
+system.beforeEvents.startup.subscribe((ev) => {
+  ev.blockComponentRegistry.registerCustomComponent(NS + ":bench", {
+    onPlayerInteract: (e) => { if (e.player) { const l = e.block.location; system.run(() => research(e.player, { x: l.x, y: l.y, z: l.z })); } },
+  });
+});
+// o estudo só anda enquanto a bancada existe e está carregada
+system.runInterval(() => {
+  const st = rs();
+  const a = st.active;
+  if (!a || blockAt(world.getDimension(a.d), a.x, a.y, a.z)?.typeId !== NS + ":research_bench") return;
+  a.left -= 40;
+  if (a.left <= 0) {
+    st.done.push(a.id); delete st.active;
+    world.sendMessage(msg("§a", { translate: "ovbu.ui.complete", with: { rawtext: [NODES.find((n) => n.id === a.id).name] } }));
+  }
+  rsSave(st);
+}, 40);
+
+// ---------- Hordas (versão simplificada das incursões do mod) ----------
+let hordeWait = 90; // em blocos de 5 segundos
+const HORDE_TAG = NS + "_horde";
+function sendHorde(p, size) {
+  const list = (phase() >= 3 ? CFG.spawnEarly.concat(CFG.spawnLate) : CFG.spawnEarly).filter((id) => !/nest|hylonomus|stenodictya|meganeura|arbora/.test(id));
+  const dim = p.dimension, angle = Math.random() * Math.PI * 2;
+  let made = 0;
+  for (let i = 0; i < size * 3 && made < size; i++) {
+    const dist = 22 + Math.random() * 8, a = angle + (Math.random() - 0.5) * 0.7;
+    const x = Math.floor(p.location.x + Math.cos(a) * dist), z = Math.floor(p.location.z + Math.sin(a) * dist);
+    try {
+      const top = dim.getTopmostBlock({ x, z });
+      if (!top || Math.abs(top.location.y - p.location.y) > 16) continue;
+      const e = dim.spawnEntity(pick(list), { x: x + 0.5, y: top.location.y + 1, z: z + 0.5 });
+      e.addTag(HORDE_TAG);
+      try { e.triggerEvent(NS + ":horde"); } catch {}
+      made++;
+    } catch {}
+  }
+  if (made) p.sendMessage(msg("§c", tr("hcome")));
+  return made;
+}
+system.runInterval(() => {
+  if (!opt.hordes || phase() < 2 || --hordeWait > 0) return;
+  hordeWait = 120 + rnd(120);
+  const p = pick(world.getAllPlayers().filter((pl) => pl.dimension.id === "minecraft:overworld" && foci.some((f) => Math.hypot(pl.location.x - f.x, pl.location.z - f.z) < f.r + 48)));
+  if (!p || p.dimension.getEntities({ tags: [HORDE_TAG], location: p.location, maxDistance: 64 }).length >= 8) return;
+  if (phase() >= 3 && Math.random() < 0.3) {
+    p.sendMessage(msg("§4", tr("hwarn")));
+    system.runTimeout(() => { if (p.isValid) sendHorde(p, 16); }, 400);
+  } else sendHorde(p, phase() >= 3 ? 10 : 6);
+}, 100);

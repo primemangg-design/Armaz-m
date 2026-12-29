@@ -8,7 +8,9 @@ RP = H + '/out/OVBU_RP'; BP = H + '/out/OVBU_BP'; A = H + '/jar/assets/overgrown
 base = dict(l.rstrip('\n').split('=', 1) for l in open(RP + '/texts/en_US.lang', encoding='utf-8'))
 names = {k: v for k, v in base.items() if 'itemGroup' not in k and not k.startswith('item.spawn_egg')}
 EXTRA = {'tile.ovbu:overgrown_stairs.name': 'Escada Coberta', 'tile.ovbu:overgrown_stone_stairs.name': 'Escada de Bloco Coberto',
-         'tile.ovbu:overgrown_slab.name': 'Laje Coberta', 'tile.ovbu:overgrown_block_slab.name': 'Laje de Bloco Coberto'}
+         'tile.ovbu:overgrown_slab.name': 'Laje Coberta', 'tile.ovbu:overgrown_block_slab.name': 'Laje de Bloco Coberto',
+         'tile.ovbu:research_bench.name': 'Bancada de Pesquisa', 'tile.ovbu:research_lens.name': 'Lente e Alambique',
+         'tile.ovbu:ley_resonator.name': 'Ressonador Ley'}
 uniq = list(dict.fromkeys(v for k, v in names.items() if k not in EXTRA))
 assert len(uniq) == len(PT), (len(uniq), len(PT))
 ptmap = dict(zip(uniq, PT))
@@ -20,6 +22,8 @@ def modkey(k):  # chave do add-on -> chave do mod Java
 official = {l: json.load(open(f'{A}/{f}.json', encoding='utf-8')) for l, f in (('ja_JP', 'ja_jp'), ('ru_RU', 'ru_ru'), ('en_US', 'en_us'))}
 
 assert len(T) == 29, len(T)
+from lang_ui2 import K2, T2
+KEYS = KEYS + K2; T = {l: v + '|' + T2[l] for l, v in T.items()}
 for lang, line in T.items():
     vals = line.split('|'); assert len(vals) == len(KEYS), (lang, len(vals), len(KEYS))
     ui = dict(zip(KEYS, vals))
