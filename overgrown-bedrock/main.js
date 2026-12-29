@@ -1,0 +1,556 @@
+import { world, system, ItemStack } from "@minecraft/server";
+import { ActionFormData } from "@minecraft/server-ui";
+
+// Port não oficial de Overgrown Vegetation (mod original: yayuy)
+const NS = "ovbu";
+const MAX_FOCI = 40, MAX_RADIUS = 40, MOB_CAPS = [4, 8, 14];
+// todas as colunas do círculo, do centro para fora (sem deixar buracos)
+const DISK = [];
+for (let x = -MAX_RADIUS; x <= MAX_RADIUS; x++) for (let z = -MAX_RADIUS; z <= MAX_RADIUS; z++) {
+  const d = Math.hypot(x, z);
+  if (d <= MAX_RADIUS) DISK.push([x, z, d]);
+}
+DISK.sort((a, b) => a[2] - b[2]);
+// velocidade em colunas por segundo: lenta (padrão), normal, rápida
+const SPEEDS = { 1: 6, 2: 16, 3: 40 };
+let speed = 1;
+const SOFT = new Set(["minecraft:short_grass", "minecraft:tall_grass", "minecraft:fern", "minecraft:large_fern",
+  "minecraft:dandelion", "minecraft:poppy", "minecraft:deadbush", "minecraft:snow_layer",
+  "minecraft:blue_orchid", "minecraft:allium", "minecraft:azure_bluet", "minecraft:red_tulip", "minecraft:orange_tulip", "minecraft:white_tulip", "minecraft:pink_tulip", "minecraft:oxeye_daisy", "minecraft:cornflower", "minecraft:lily_of_the_valley", "minecraft:sunflower", "minecraft:lilac", "minecraft:rose_bush", "minecraft:peony", "minecraft:brown_mushroom", "minecraft:red_mushroom", "minecraft:oak_sapling", "minecraft:spruce_sapling", "minecraft:birch_sapling", "minecraft:jungle_sapling", "minecraft:acacia_sapling", "minecraft:dark_oak_sapling", "minecraft:sweet_berry_bush", "minecraft:pink_petals", "minecraft:wildflowers", "minecraft:leaf_litter", "minecraft:bush", "minecraft:firefly_bush", "minecraft:short_dry_grass", "minecraft:tall_dry_grass", "minecraft:vine"]);
+let foci = [];
+let natural = true;
+
+const rnd = (n) => Math.floor(Math.random() * n);
+const pick = (a) => a[rnd(a.length)];
+const save = () => world.setDynamicProperty(NS + ":state", JSON.stringify({ foci, off: !natural, speed, disk: 1 }));
+function load() {
+  const raw = world.getDynamicProperty(NS + ":state");
+  if (typeof raw !== "string") return;
+  try { const s = JSON.parse(raw); foci = (s.foci ?? []).map((f) => (s.disk ? f : { ...f, i: 0, r: 1 })); natural = !s.off; speed = SPEEDS[s.speed] ? s.speed : 1; } catch { foci = []; }
+}
+
+function addFocus(dim, loc) {
+  if (foci.length >= MAX_FOCI) {
+    // libera o lugar de um foco que já terminou
+    const done = foci.findIndex((f) => f.done);
+    if (done < 0) return false;
+    foci.splice(done, 1);
+  }
+  if (foci.some((f) => f.d === dim.id && Math.hypot(f.x - loc.x, f.z - loc.z) < 16)) return false;
+  foci.push({ d: dim.id, x: Math.floor(loc.x), y: Math.floor(loc.y), z: Math.floor(loc.z), r: 1, i: 0 });
+  save();
+  return true;
+}
+
+function blockAt(dim, x, y, z) {
+  try { return dim.getBlock({ x, y, z }); } catch { return undefined; }
+}
+
+// marca as folhas em volta como permanentes, para não apodrecerem e soltarem mudas/gravetos/maçãs
+const shielded = new Set();
+function shield(dim, x, y, z) {
+  if (shielded.size > 20000) shielded.clear();
+  for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) {
+    const key = `${dim.id}|${x + dx}|${z + dz}|${y >> 4}`;
+    if (shielded.has(key)) continue;
+    let loaded = true;
+    for (let yy = y + 6; yy >= y - 10; yy--) {
+      const b = blockAt(dim, x + dx, yy, z + dz);
+      if (!b) { loaded = false; break; }
+      if (b.typeId.startsWith("minecraft:") && b.typeId.includes("leaves")) {
+        try { b.setPermutation(b.permutation.withState("persistent_bit", true)); } catch {}
+      }
+    }
+    if (loaded) shielded.add(key);
+  }
+}
+
+// itens soltos por plantas no instante em que o chão muda são apagados (só os itens de planta)
+const changed = new Map();
+const JUNK = /sapling|^minecraft:(stick|apple|wheat_seeds|short_grass|tall_grass|fern|large_fern|dandelion|poppy|blue_orchid|allium|azure_bluet|oxeye_daisy|cornflower|lily_of_the_valley|sunflower|lilac|rose_bush|peony|brown_mushroom|red_mushroom|sugar_cane|cactus|sweet_berries|cocoa_beans|vine|deadbush|bamboo|pink_petals|wildflowers|leaf_litter|bush|firefly_bush)$|_tulip$/;
+const cell = (dim, x, z) => `${dim.id}|${x >> 2}|${z >> 2}`;
+world.afterEvents.entitySpawn.subscribe((ev) => {
+  const e = ev.entity;
+  if (!e?.isValid || e.typeId !== "minecraft:item") return;
+  const when = changed.get(cell(e.dimension, Math.floor(e.location.x), Math.floor(e.location.z)));
+  if (when === undefined || system.currentTick - when > 40) return;
+  const id = e.getComponent("minecraft:item")?.itemStack.typeId;
+  if (id && JUNK.test(id)) e.remove();
+});
+
+function infect(dim, x, y, z) {
+  const b = blockAt(dim, x, y, z);
+  if (!b) return false;
+  const to = CFG.map[b.typeId];
+  if (!to) return false;
+  if (/_(log|leaves|leaves_flowered)$/.test(b.typeId)) shield(dim, x, y, z);
+  changed.set(cell(dim, x, z), system.currentTick);
+  if (changed.size > 4000) changed.clear();
+  // tira primeiro a planta de cima, para ela não virar item
+  const above = blockAt(dim, x, y + 1, z);
+  if (above && SOFT.has(above.typeId)) {
+    const top = blockAt(dim, x, y + 2, z);
+    if (top && SOFT.has(top.typeId)) try { top.setType("minecraft:air"); } catch {}
+    try { above.setType("minecraft:air"); } catch {}
+  }
+  try { b.setType(to); taken++; } catch { return false; }
+  if (Math.random() < 0.12 && !to.includes("leaves")) {
+    const up = blockAt(dim, x, y + 1, z);
+    if (up && up.isAir) try { up.setType(pick(CFG.plants)); } catch {}
+  }
+  return true;
+}
+
+// trata uma coluna: do topo para baixo, troca o que der e coloca plantas
+function column(dim, f, x, z) {
+  // começa bem acima: copas altas ou em morro também são alcançadas
+  let start = f.y + 32;
+  if (dim.id === "minecraft:overworld") {
+    try {
+      const top = dim.getTopmostBlock({ x, z });
+      if (top && top.location.y - f.y < 48 && f.y - top.location.y < 40) start = Math.max(top.location.y + 1, f.y + 24);
+    } catch {}
+  }
+  let ground = 0;
+  for (let y = start; y >= start - 64 && ground < 3; y--) {
+    const b = blockAt(dim, x, y, z);
+    if (!b || b.isAir) continue;
+    if (SOFT.has(b.typeId)) {
+      try { b.setType(Math.random() < 0.35 ? pick(CFG.plants) : "minecraft:air"); } catch {}
+      continue;
+    }
+    const id = b.typeId;
+    if (infect(dim, x, y, z)) {
+      if (!id.includes("leaves") && !id.endsWith("_log")) ground++;
+    } else if (ground) break;
+  }
+}
+
+function spread(f, budget) {
+  const dim = world.getDimension(f.d);
+  while (budget > 0 && !f.done) {
+    const [ox, oz, d] = DISK[f.i];
+    const x = f.x + ox, z = f.z + oz;
+    if (blockAt(dim, x, f.y, z)) { column(dim, f, x, z); f.wait = 0; }
+    else if ((f.wait = (f.wait ?? 0) + 1) < 30) return; // chunk descarregado: espera um pouco antes de pular
+    budget--;
+    f.r = Math.max(1, Math.ceil(d));
+    if (++f.i >= DISK.length) finish(dim, f);
+  }
+}
+
+// foco cheio: manda esporos para fora e cria focos novos, tomando o mapa
+function finish(dim, f) {
+  f.done = true;
+  const base = Math.random() * Math.PI * 2;
+  for (let k = 0; k < 2; k++) {
+    const a = base + k * Math.PI * (0.6 + Math.random() * 0.8);
+    const loc = { x: f.x + Math.cos(a) * MAX_RADIUS * 1.5, y: f.y, z: f.z + Math.sin(a) * MAX_RADIUS * 1.5 };
+    try {
+      const top = dim.id === "minecraft:overworld" ? dim.getTopmostBlock({ x: Math.floor(loc.x), z: Math.floor(loc.z) }) : undefined;
+      if (top) loc.y = top.location.y;
+    } catch {}
+    addFocus(dim, loc);
+  }
+}
+
+function naturalFocus(player, dist) {
+  const dim = player.dimension;
+  if (dim.id !== "minecraft:overworld") return false;
+  for (let t = 0; t < 8; t++) {
+    const a = Math.random() * Math.PI * 2;
+    const x = Math.floor(player.location.x + Math.cos(a) * dist), z = Math.floor(player.location.z + Math.sin(a) * dist);
+    try {
+      const top = dim.getTopmostBlock({ x, z });
+      if (top && !top.typeId.endsWith("water") && addFocus(dim, top.location)) {
+        world.sendMessage(msg("§2", tr("spreading")));
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function mobsNear(dim, loc, range) {
+  return dim.getEntities({ location: loc, maxDistance: range, families: [NS] });
+}
+
+function spawnNear(player, f) {
+  const dim = player.dimension;
+  if (mobsNear(dim, player.location, 48).length >= MOB_CAPS[opt.mobs]) return;
+  const a = Math.random() * Math.PI * 2, d = 10 + rnd(14);
+  const x = Math.floor(player.location.x + Math.cos(a) * d), z = Math.floor(player.location.z + Math.sin(a) * d);
+  if (Math.hypot(x - f.x, z - f.z) > f.r + 4) return;
+  const py = Math.floor(player.location.y);
+  for (let y = py + 8; y >= py - 8; y--) {
+    const ground = blockAt(dim, x, y - 1, z), body = blockAt(dim, x, y, z), head = blockAt(dim, x, y + 1, z);
+    if (!ground || !body || !head) return;
+    if (ground.typeId.startsWith(NS + ":") && body.isAir && head.isAir) {
+      const list = phase() >= 2 ? CFG.spawnEarly.concat(CFG.spawnLate) : CFG.spawnEarly;
+      try { dim.spawnEntity(pick(list), { x: x + 0.5, y, z: z + 0.5 }); } catch {}
+      return;
+    }
+  }
+}
+
+// ---------- infecção por esporos ----------
+function protectedHead(entity) {
+  try {
+    const head = entity.getComponent("minecraft:equippable")?.getEquipment("Head");
+    return head?.typeId === NS + ":protective_mask" ? 0.9 : head?.typeId === NS + ":mouth_cloth" ? 0.5 : 0;
+  } catch { return 0; }
+}
+function infectPlayer(player, chance) {
+  if (Math.random() > chance * (1 - protectedHead(player))) return;
+  if ((player.getDynamicProperty(NS + ":sick") ?? 0) > 0) return;
+  player.setDynamicProperty(NS + ":sick", 180);
+  player.sendMessage(msg("§2", tr("infected")));
+}
+function sickTick(player) {
+  const left = player.getDynamicProperty(NS + ":sick") ?? 0;
+  if (left <= 0) return;
+  player.setDynamicProperty(NS + ":sick", left - 1);
+  player.onScreenDisplay.setActionBar(msg("§2", tr("sick", left)));
+  if (left % 20 === 0) {
+    player.addEffect("slowness", 100, { amplifier: 0, showParticles: false });
+    player.addEffect("hunger", 100, { amplifier: 0, showParticles: false });
+    const hp = player.getComponent("minecraft:health");
+    if (hp && hp.currentValue > 4) player.applyDamage(2);
+  }
+  if (left % 45 === 0) player.addEffect("nausea", 120, { showParticles: false });
+}
+
+// ---------- ciclo principal (leve, 1 vez por segundo) ----------
+let second = 0;
+function tick() {
+  second++;
+  const players = world.getAllPlayers();
+  if (!players.length) return;
+  if (second % 4 === 0) infectHosts(players);
+  if (opt.attacks && second % 2 === 0) attacks(players);
+  if (opt.quakes && phase() >= 2 && second % 420 === 0) quake(players);
+  for (const p of players) {
+    sickTick(p);
+    const f = foci.find((o) => o.d === p.dimension.id && Math.hypot(p.location.x - o.x, p.location.z - o.z) <= o.r);
+    if (!f) continue;
+    if (second % 8 === 0) spawnNear(p, f);
+    if (second % 3 === 0) {
+      for (let i = 0; i < 6; i++) {
+        try {
+          p.dimension.spawnParticle("minecraft:basic_smoke_particle", {
+            x: p.location.x + rnd(13) - 6, y: p.location.y + rnd(3), z: p.location.z + rnd(13) - 6 });
+        } catch {}
+      }
+    }
+    if (second % 25 === 0 && CFG.sounds.length) p.playSound(pick(CFG.sounds), { volume: 0.7 });
+    if (second % 10 === 0) infectPlayer(p, 0.12);
+  }
+  // evolução: um hospedeiro por vez muda de estágio
+  if (second % 90 === 0 && foci.length) {
+    const p = pick(players);
+    const list = mobsNear(p.dimension, p.location, 48).filter((e) => CFG.stage[e.typeId]);
+    if (list.length) evolve(pick(list), CFG.stage);
+  }
+  // focos naturais: o primeiro após 30 s; depois, um novo a cada 4 min se não houver nenhum ativo por perto
+  if (natural) {
+    const p = pick(players);
+    const active = foci.some((f) => !f.done && f.d === p.dimension.id && Math.hypot(p.location.x - f.x, p.location.z - f.z) < 128);
+    if (!foci.length) { if (second >= 30 && second % 10 === 0) naturalFocus(p, 20); }
+    else if (second % 240 === 0 && !active) naturalFocus(p, 48);
+  }
+  if (second % 20 === 0) { save(); saveSys(); }
+}
+
+let carry = 0, turn = 0;
+function creep() {
+  const players = world.getAllPlayers();
+  const near = foci.filter((f) => !f.done && players.some((p) => p.dimension.id === f.d && Math.hypot(p.location.x - f.x, p.location.z - f.z) < 96));
+  if (!near.length) return;
+  carry += SPEEDS[speed] / 5; // roda 5 vezes por segundo
+  const budget = Math.floor(carry);
+  if (budget < 1) return;
+  carry -= budget;
+  spread(near[turn++ % near.length], budget);
+}
+
+function evolve(entity, table) {
+  const to = table[entity.typeId];
+  if (!to) return false;
+  const dim = entity.dimension, loc = entity.location;
+  try {
+    dim.spawnEntity(to, loc);
+    entity.remove();
+    dim.playSound(NS + ".entity.g1.evolve_burst", loc);
+    return true;
+  } catch { return false; }
+}
+
+world.afterEvents.worldLoad.subscribe(() => {
+  load();
+  loadSys();
+  system.runInterval(tick, 20);
+  system.runInterval(creep, 4);
+});
+
+world.afterEvents.entityHurt.subscribe((ev) => {
+  const victim = ev.hurtEntity, attacker = ev.damageSource.damagingEntity;
+  if (!attacker?.isValid || !victim.isValid) return;
+  if (!attacker.typeId.startsWith(NS + ":")) return;
+  if (victim.typeId === "minecraft:player") infectPlayer(victim, 0.3);
+  else if (CFG.hosts[victim.typeId] && Math.random() < 0.35) {
+    system.run(() => { if (victim.isValid) evolve(victim, CFG.hosts); });
+  }
+});
+
+world.afterEvents.entityDie.subscribe((ev) => {
+  const e = ev.deadEntity;
+  if (e.typeId === "minecraft:player") e.setDynamicProperty(NS + ":sick", 0);
+});
+
+world.afterEvents.itemCompleteUse.subscribe((ev) => {
+  const id = ev.itemStack.typeId, p = ev.source;
+  if (id === NS + ":cure_draught") {
+    p.setDynamicProperty(NS + ":sick", 0);
+    for (const ef of ["slowness", "hunger", "nausea"]) p.removeEffect(ef);
+    p.sendMessage(msg("§a", tr("cured")));
+  }
+  if (id === NS + ":overgrown_rotten_flesh" || id === NS + ":overgrown_spider_eye") infectPlayer(p, 0.6);
+});
+
+// usar um Spore no chão planta um foco; o Wither Draught mata o foco
+const cooldown = new Map();
+world.afterEvents.playerInteractWithBlock.subscribe((ev) => {
+  const id = ev.beforeItemStack?.typeId;
+  if (id !== NS + ":spore" && id !== NS + ":wither_draught") return;
+  const p = ev.player;
+  if (system.currentTick - (cooldown.get(p.id) ?? -100) < 20) return;
+  cooldown.set(p.id, system.currentTick);
+  const loc = ev.block.location;
+  if (id === NS + ":spore") {
+    if (addFocus(p.dimension, loc)) {
+      p.sendMessage(msg("§2", tr("spreading")));
+      consume(p, id);
+    } else p.sendMessage(msg("§7", tr("busy")));
+  } else {
+    const before = foci.length;
+    foci = foci.filter((f) => !(f.d === p.dimension.id && Math.hypot(f.x - loc.x, f.z - loc.z) <= f.r));
+    if (foci.length < before) { save(); consume(p, id); p.sendMessage(msg("§a", tr("dried"))); }
+  }
+});
+
+function consume(player, id) {
+  if (player.getGameMode() === "Creative") return;
+  const inv = player.getComponent("minecraft:inventory").container;
+  const slot = player.selectedSlotIndex, it = inv.getItem(slot);
+  if (!it || it.typeId !== id) return;
+  if (it.amount > 1) { it.amount--; inv.setItem(slot, it); } else inv.setItem(slot, undefined);
+}
+
+// comandos: /scriptevent ovbu:start | stop | natural_on | natural_off | status
+system.afterEvents.scriptEventReceive.subscribe((ev) => {
+  if (!ev.id.startsWith(NS + ":")) return;
+  const p = ev.sourceEntity;
+  const say = (m) => (p?.typeId === "minecraft:player" ? p.sendMessage(m) : world.sendMessage(m));
+  const cmd = ev.id.slice(NS.length + 1);
+  if (cmd === "menu" && p?.typeId === "minecraft:player") return openSoon(p);
+  if (cmd === "start" && p) say(msg(addFocus(p.dimension, { x: p.location.x, y: p.location.y - 1, z: p.location.z }) ? tr("spreading") : tr("busy")));
+  else if (cmd === "stop") { foci = []; taken = 0; natural = false; save(); saveSys(); say(msg("§a", tr("stopped"))); }
+  else if (cmd === "natural_on" || cmd === "natural_off") { natural = cmd === "natural_on"; save(); say(msg("§a", tr("saved"))); }
+  else if (cmd === "speed") { const v = Number(ev.message); if (SPEEDS[v]) { speed = v; save(); say(msg("§a", tr("saved"))); } else say("/scriptevent ovbu:speed 1|2|3"); }
+  else if (cmd === "status") say(msg("§7", tr("foci", foci.filter((f) => !f.done).length)));
+}, { namespaces: [NS] });
+
+// ================= FASES, MENUS, TERREMOTOS E ATAQUES =================
+const UI = "§o§v§r"; // marca que liga o visual personalizado (ui/server_form.json)
+const tr = (k, ...w) => (w.length ? { translate: "ovbu.ui." + k, with: w.map(String) } : { translate: "ovbu.ui." + k });
+// junta textos, traduções e cores numa só mensagem
+const msg = (...parts) => ({ rawtext: parts.map((x) => (typeof x === "string" ? { text: x } : x)) });
+const PHASE_AT = [0, 1, 2500, 12000]; // blocos tomados para chegar em cada fase
+let taken = 0, opt = { quakes: true, attacks: true, mobs: 1 };
+const phase = () => PHASE_AT.reduce((p, v, i) => (taken >= v ? i : p), 0);
+const saveSys = () => world.setDynamicProperty(NS + ":sys", JSON.stringify({ taken, opt }));
+function loadSys() {
+  try { const s = JSON.parse(world.getDynamicProperty(NS + ":sys") ?? "{}"); taken = s.taken ?? 0; opt = { ...opt, ...s.opt }; } catch {}
+}
+
+function form(title, body, main) { return new ActionFormData().title(msg(UI, main ? "§o§h§r" : "", title)).body(body); }
+
+async function menu(p) {
+  const r = await form({ text: "Overgrown Vegetation" }, msg(tr("ph" + phase()), "\n§7", tr("note")), true)
+    .button(tr("meter"), "textures/items/ovbu_spore_meter")
+    .button(tr("bestiary"), "textures/items/ovbu_egg_falcimnes")
+    .button(tr("guide"), "textures/items/ovbu_cure_draught")
+    .button(tr("settings"), "textures/items/ovbu_spore")
+    .button(tr("credits"), "textures/ui/ovbu_credits")
+    .show(p);
+  if (r.canceled) return;
+  if (r.selection === 0) return meterMenu(p);
+  if (r.selection === 1) return bestiary(p);
+  if (r.selection === 2) return guide(p);
+  if (r.selection === 4) return credits(p);
+  return settings(p);
+}
+
+async function credits(p) {
+  const r = await form(tr("credits"), msg(tr("cred"), "\n\n§7github.com/yayuy-01/overgrown-vegetation")).button(tr("back")).show(p);
+  if (!r.canceled) return menu(p);
+}
+
+async function meterMenu(p) {
+  const near = foci.filter((f) => f.d === p.dimension.id).reduce((n, f) => Math.min(n, Math.hypot(p.location.x - f.x, p.location.z - f.z) - f.r), Infinity);
+  const next = PHASE_AT[phase() + 1];
+  const sick = p.getDynamicProperty(NS + ":sick") ?? 0;
+  const parts = [tr("ph" + phase()), "\n\n§a", tr("taken", taken), "§r\n"];
+  if (next) parts.push(tr("next", next - taken), "\n");
+  parts.push(tr("foci", foci.filter((f) => !f.done).length), "\n",
+    near === Infinity ? tr("nonear") : near <= 0 ? tr("inside") : tr("dist", Math.ceil(near)), "\n",
+    sick > 0 ? tr("sick", sick) : tr("healthy"));
+  const r = await form(tr("meter"), msg(...parts)).button(tr("back")).show(p);
+  if (!r.canceled) return menu(p);
+}
+
+const mobName = (m) => ({ translate: `entity.${m.id}.name` });
+async function bestiary(p) {
+  const f = form(tr("bestiary"), "");
+  CFG.bestiary.forEach((g) => f.button(msg(tr("g" + g.g), ` §7(${g.mobs.length})`), g.mobs[0].icon));
+  const r = await f.button(tr("back")).show(p);
+  if (r.canceled) return;
+  const g = CFG.bestiary[r.selection];
+  if (!g) return menu(p);
+  const f2 = form(tr("g" + g.g), "");
+  g.mobs.forEach((m) => f2.button(mobName(m), m.icon));
+  const r2 = await f2.button(tr("back")).show(p);
+  if (r2.canceled) return;
+  const m = g.mobs[r2.selection];
+  if (!m) return bestiary(p);
+  const body = msg("§c", tr("hp", m.hp), "§r\n§6", tr("dmg", m.dmg), "§r\n",
+    { translate: "ovbu.ui.special", with: { rawtext: [tr(m.special)] } });
+  const r3 = await form(mobName(m), body).button(tr("back"), m.icon).show(p);
+  if (!r3.canceled) return bestiary(p);
+}
+
+async function guide(p) {
+  const r = await form(tr("guide"), tr("guidetext")).button(tr("back")).show(p);
+  if (!r.canceled) return menu(p);
+}
+
+async function settings(p) {
+  const onOff = (v) => (v ? " §a✔" : " §c✖");
+  const line = (label, value) => msg(tr(label), ": §e", tr(value));
+  const r = await form(tr("settings"), "")
+    .button(line("speed", ["slow", "normal", "fast"][speed - 1]), "textures/items/ovbu_spore")
+    .button(line("amount", ["few", "normal", "many"][opt.mobs]), "textures/items/ovbu_egg_falcimnes")
+    .button(msg(tr("natural"), onOff(natural)), "textures/items/ovbu_spore")
+    .button(msg(tr("quakes"), onOff(opt.quakes)), "textures/items/ovbu_spore_meter")
+    .button(msg(tr("attacks"), onOff(opt.attacks)), "textures/items/ovbu_conduit_sword")
+    .button(tr("back"))
+    .show(p);
+  if (r.canceled) return;
+  if (r.selection === 5) return menu(p);
+  if (r.selection === 0) speed = (speed % 3) + 1;
+  else if (r.selection === 1) opt.mobs = (opt.mobs + 1) % 3;
+  else if (r.selection === 2) natural = !natural;
+  else if (r.selection === 3) opt.quakes = !opt.quakes;
+  else opt.attacks = !opt.attacks;
+  save(); saveSys();
+  return settings(p);
+}
+
+const openSoon = (p) => system.run(() => menu(p).catch(() => {}));
+
+// animais e monstros dentro da mancha são infectados
+function infectHosts(players) {
+  const seen = new Set();
+  for (const p of players) {
+    for (const e of p.dimension.getEntities({ location: p.location, maxDistance: 48 })) {
+      if (seen.has(e.id) || !CFG.hosts[e.typeId] || e.nameTag) continue;
+      seen.add(e.id);
+      const l = e.location;
+      let inside = false;
+      for (let dy = 0; dy >= -2 && !inside; dy--) {
+        const b = blockAt(e.dimension, Math.floor(l.x), Math.floor(l.y) + dy, Math.floor(l.z));
+        inside = !!b && b.typeId.startsWith(NS + ":");
+      }
+      if (inside && Math.random() < 0.2) evolve(e, CFG.hosts);
+    }
+  }
+}
+
+function quake(players) {
+  const p = pick(players);
+  const f = foci.find((o) => o.d === p.dimension.id && Math.hypot(p.location.x - o.x, p.location.z - o.z) < o.r + 24);
+  if (!f) return;
+  p.sendMessage(msg("§e", tr("quake1")));
+  try { p.runCommand("camerashake add @s 0.6 4 positional"); } catch {}
+  system.runTimeout(() => {
+    if (!p.isValid) return;
+    p.sendMessage(msg("§2", tr("quake2")));
+    const dim = p.dimension;
+    const x = Math.floor(p.location.x) + 6 + rnd(6), z = Math.floor(p.location.z) + rnd(9) - 4, y0 = Math.floor(p.location.y);
+    for (let y = y0 + 6; y >= y0 - 8; y--) {
+      const b = blockAt(dim, x, y, z);
+      if (!b || b.isAir) continue;
+      for (let i = 0; i < 12; i++) try { dim.spawnParticle("minecraft:basic_smoke_particle", { x: x + Math.random() * 3, y: y + 1 + Math.random() * 2, z: z + Math.random() * 3 }); } catch {}
+      addFocus(dim, { x, y, z });
+      break;
+    }
+    if (Math.hypot(p.location.x - x, p.location.z - z) < 12) infectPlayer(p, 0.3);
+  }, 80);
+}
+
+// ataques especiais (versão do Bedrock: à distância, bote e ninho gerando filhotes)
+const cool = new Map();
+function attacks(players) {
+  const done = new Set();
+  for (const p of players) {
+    if (p.getGameMode() === "Creative" || p.getGameMode() === "Spectator") continue;
+    for (const e of p.dimension.getEntities({ location: p.location, maxDistance: 18, families: [NS] })) {
+      if (done.has(e.id)) continue;
+      done.add(e.id);
+      const kind = CFG.special[e.typeId];
+      if (!kind || (cool.get(e.id) ?? 0) > system.currentTick) continue;
+      const a = e.location, b = p.location;
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, d = Math.hypot(dx, dy, dz);
+      if (kind === "ranged" && d > 4) {
+        cool.set(e.id, system.currentTick + 100);
+        for (let i = 1; i <= 8; i++) try { e.dimension.spawnParticle("minecraft:villager_happy", { x: a.x + (dx * i) / 8, y: a.y + 1.2 + (dy * i) / 8, z: a.z + (dz * i) / 8 }); } catch {}
+        const from = { ...b };
+        system.runTimeout(() => {
+          // dá para desviar: só acerta quem não saiu do lugar
+          if (p.isValid && Math.hypot(p.location.x - from.x, p.location.z - from.z) < 1.5) { p.applyDamage(4); infectPlayer(p, 0.25); }
+        }, 12);
+      } else if (kind === "leap" && d > 4 && d < 12) {
+        cool.set(e.id, system.currentTick + 80);
+        try { e.applyImpulse({ x: (dx / d) * 0.9, y: 0.45, z: (dz / d) * 0.9 }); } catch {}
+      } else if (kind === "nest" && mobsNear(e.dimension, a, 32).length < MOB_CAPS[opt.mobs]) {
+        cool.set(e.id, system.currentTick + 400);
+        try { e.dimension.spawnEntity(pick(CFG.spawnEarly), { x: a.x + 1, y: a.y + 0.5, z: a.z }); } catch {}
+      }
+    }
+  }
+  if (cool.size > 500) cool.clear();
+}
+
+// entrega o medidor (abre o menu) na primeira entrada
+world.afterEvents.playerSpawn.subscribe((ev) => {
+  const p = ev.player;
+  if (p.getDynamicProperty(NS + ":kit")) return;
+  p.setDynamicProperty(NS + ":kit", true);
+  try { p.getComponent("minecraft:inventory").container.addItem(new ItemStack(NS + ":spore_meter", 1)); } catch {}
+  p.sendMessage(msg("§2Overgrown Vegetation§r: ", tr("welcome")));
+});
+world.afterEvents.itemUse.subscribe((ev) => {
+  if (ev.itemStack?.typeId === NS + ":spore_meter") openSoon(ev.source);
+});
+
+// como no Java: segurando o Medidor, mostra ao vivo a situação da infecção
+system.runInterval(() => {
+  for (const p of world.getAllPlayers()) {
+    try {
+      const item = p.getComponent("minecraft:inventory")?.container?.getItem(p.selectedSlotIndex);
+      if (item?.typeId !== NS + ":spore_meter" || (p.getDynamicProperty(NS + ":sick") ?? 0) > 0) continue;
+      const near = foci.filter((f) => f.d === p.dimension.id).reduce((n, f) => Math.min(n, Math.hypot(p.location.x - f.x, p.location.z - f.z) - f.r), Infinity);
+      p.onScreenDisplay.setActionBar(msg("§a", tr("ph" + phase()), "§r  ", near === Infinity ? tr("nonear") : near <= 0 ? tr("inside") : tr("dist", Math.ceil(near))));
+    } catch {}
+  }
+}, 20);
