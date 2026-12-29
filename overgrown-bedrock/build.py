@@ -792,4 +792,5 @@ json.dump({'blocks': len(blocks_done), 'items': len(items_done), 'mobs': len(mob
            'anims': animations_count, 'has_pt': bool(lang_pt), 'skipped': skipped, 'mobs_list': mobs_done}, open(OUT + '/report.json', 'w'), indent=1)
 print(len(blocks_done), 'blocos', len(items_done), 'itens', len(mobs_done), 'mobs', rec, 'receitas', len(sd), 'sons', animations_count, 'anims pt', bool(lang_pt))
 print({k: len(v) for k, v in skipped.items()}, skipped.get('mobs'), skipped.get('itens'))
+exec(compile(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "extras.py"), encoding="utf-8").read(), os.path.abspath("extras.py"), "exec"), {"__file__": os.path.abspath("extras.py")})
 exec(compile(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py"), encoding="utf-8").read(), os.path.abspath("i18n.py"), "exec"), {"__file__": os.path.abspath("i18n.py")})

@@ -111,8 +111,10 @@ function column(dim, f, x, z) {
       if (top && top.location.y - f.y < 48 && f.y - top.location.y < 40) start = Math.max(top.location.y + 1, f.y + 24);
     } catch {}
   }
+  // desce a coluna inteira: pega o topo e tudo que está exposto (paredes, buracos e cavernas)
+  const bottom = Math.min(f.y, start) - 24;
   let ground = 0;
-  for (let y = start; y >= start - 64 && ground < 3; y--) {
+  for (let y = start; y >= bottom; y--) {
     const b = blockAt(dim, x, y, z);
     if (!b || b.isAir) continue;
     if (SOFT.has(b.typeId)) {
@@ -120,11 +122,34 @@ function column(dim, f, x, z) {
       continue;
     }
     const id = b.typeId;
-    if (infect(dim, x, y, z)) {
-      if (!id.includes("leaves") && !id.endsWith("_log")) ground++;
-    } else if (ground) break;
+    if (!CFG.map[id] || (ground >= 3 && !exposed(dim, x, y, z))) continue;
+    if (infect(dim, x, y, z) && !id.includes("leaves") && !id.endsWith("_log")) ground++;
   }
 }
+
+const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+function exposed(dim, x, y, z) {
+  return SIDES.some(([a, b, c]) => {
+    const n = blockAt(dim, x + a, y + b, z + c);
+    return n && (n.isAir || SOFT.has(n.typeId) || n.typeId === "minecraft:water");
+  });
+}
+
+// perto do jogador, continua procurando o que ficou para trás (blocos cavados, paredes, tetos)
+function sweep() {
+  for (const p of world.getAllPlayers()) {
+    const l = p.location, dim = p.dimension;
+    const near = foci.filter((f) => f.d === dim.id && Math.hypot(l.x - f.x, l.z - f.z) < f.r + 14);
+    if (!near.length) continue;
+    for (let n = 0; n < 60 * speed; n++) {
+      const x = Math.floor(l.x) + rnd(25) - 12, y = Math.floor(l.y) + rnd(16) - 9, z = Math.floor(l.z) + rnd(25) - 12;
+      const b = blockAt(dim, x, y, z);
+      if (!b || !CFG.map[b.typeId] || !near.some((f) => Math.hypot(x - f.x, z - f.z) <= f.r)) continue;
+      if (exposed(dim, x, y, z)) infect(dim, x, y, z);
+    }
+  }
+}
+system.runInterval(sweep, 4);
 
 function spread(f, budget) {
   const dim = world.getDimension(f.d);
@@ -554,3 +579,33 @@ system.runInterval(() => {
     } catch {}
   }
 }, 20);
+
+// Adaptação (como no Java): cada morte com o mesmo tipo de arma dá 2% de resistência à espécie, até 30%
+const weaponOf = (src) => {
+  if (src.cause === "projectile") return "bow";
+  if (/explosion/i.test(src.cause)) return "explosion";
+  if (/fire|lava/i.test(src.cause)) return "fire";
+  if (src.cause === "magic") return "magic";
+  const id = src.damagingEntity?.getComponent?.("minecraft:inventory")?.container?.getItem(src.damagingEntity.selectedSlotIndex)?.typeId;
+  if (!id) return "unarmed";
+  return ["sword", "pickaxe", "axe", "mace", "trident", "spear", "shovel", "hoe"].find((t) => id.endsWith("_" + t) || id.endsWith(":" + t)) ?? "tool";
+};
+const adapted = () => JSON.parse(world.getDynamicProperty(NS + ":adapt") ?? "{}");
+// no Java só o grupo 3 se adapta
+const ADAPTIVE = new Set(["ovbu:falcimnes", "ovbu:venamnes", "ovbu:saltimnes", "ovbu:clipeimnes", "ovbu:pilimnes", "ovbu:acumnes"]);
+const isOurs = (e) => ADAPTIVE.has(e?.typeId);
+world.afterEvents.entityDie.subscribe((ev) => {
+  const e = ev.deadEntity;
+  if (!isOurs(e) || ev.damageSource.damagingEntity?.typeId !== "minecraft:player") return;
+  const data = adapted(), key = e.typeId + "|" + weaponOf(ev.damageSource);
+  data[key] = Math.min(15, (data[key] ?? 0) + 1);
+  world.setDynamicProperty(NS + ":adapt", JSON.stringify(data));
+});
+world.afterEvents.entityHurt.subscribe((ev) => {
+  const e = ev.hurtEntity;
+  if (!e?.isValid || !isOurs(e)) return;
+  const kills = adapted()[e.typeId + "|" + weaponOf(ev.damageSource)];
+  if (!kills) return;
+  const hp = e.getComponent("minecraft:health");
+  if (hp && hp.currentValue > 0) hp.setCurrentValue(Math.min(hp.effectiveMax, hp.currentValue + ev.damage * Math.min(0.3, kills * 0.02)));
+});

@@ -7,9 +7,12 @@ RP = H + '/out/OVBU_RP'; BP = H + '/out/OVBU_BP'; A = H + '/jar/assets/overgrown
 
 base = dict(l.rstrip('\n').split('=', 1) for l in open(RP + '/texts/en_US.lang', encoding='utf-8'))
 names = {k: v for k, v in base.items() if 'itemGroup' not in k and not k.startswith('item.spawn_egg')}
-uniq = list(dict.fromkeys(names.values()))
+EXTRA = {'tile.ovbu:overgrown_stairs.name': 'Escada Coberta', 'tile.ovbu:overgrown_stone_stairs.name': 'Escada de Bloco Coberto',
+         'tile.ovbu:overgrown_slab.name': 'Laje Coberta', 'tile.ovbu:overgrown_block_slab.name': 'Laje de Bloco Coberto'}
+uniq = list(dict.fromkeys(v for k, v in names.items() if k not in EXTRA))
 assert len(uniq) == len(PT), (len(uniq), len(PT))
 ptmap = dict(zip(uniq, PT))
+ptmap.update({names[k]: v for k, v in EXTRA.items()})
 
 def modkey(k):  # chave do add-on -> chave do mod Java
     m = re.match(r'(tile|item|entity)\.ovbu:(\w+)', k)
