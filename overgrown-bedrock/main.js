@@ -78,11 +78,21 @@ world.afterEvents.entitySpawn.subscribe((ev) => {
   if (id && JUNK.test(id)) e.remove();
 });
 
+const GENERIC = /stone|andesite|diorite|granite|tuff|calcite|terracotta|hardened_clay|concrete$|basalt|deepslate|planks|bricks|_wood$|_hyphae$|_stem$|stripped_|_ore$|_log$|clay|gravel|sand|dirt|mud|moss_block|wool$|nylium|_block$|cobble|prismarine|purpur|quartz|^minecraft:snow$|bookshelf|pumpkin$|melon/;
+const KEEP = /stairs|slab|wall|fence|door|button|pressure|sign|rail|pane|carpet|sapling|torch|anvil|bed|table|cutter|furnace|dispenser|hopper|piston|command|spawner|skull|head|banner|candle|chain|bars|lantern|campfire|shulker|chest|barrel|coral|pot$|bud|cluster|roots$|mushroom$|propagule|powder|frame|redstone_block|grindstone|glowstone|lodestone|netherite|diamond_block|emerald_block|gold_block|iron_block|beacon|respawn|reinforced|structure|jigsaw|barrier|border|bulb|grate|ladder|lever|cane|bamboo|cactus|azalea$|sponge|slime|honey/;
+function coverOf(id) {
+  if (CFG.map[id]) return CFG.map[id];
+  if (!id.startsWith("minecraft:") || KEEP.test(id) || !GENERIC.test(id.slice(10))) return undefined;
+  return NS + (/_(log|wood|stem|hyphae)$/.test(id) ? ":overgrown_log" : ":overgrown_block");
+}
+// área protegida por uma Estaca Ley com energia
+let wards = [];
+const warded = (dim, x, z) => wards.some((w) => w.d === dim.id && Math.hypot(x - w.x, z - w.z) <= 12);
 function infect(dim, x, y, z) {
   const b = blockAt(dim, x, y, z);
   if (!b) return false;
-  const to = CFG.map[b.typeId];
-  if (!to) return false;
+  const to = coverOf(b.typeId);
+  if (!to || warded(dim, x, z)) return false;
   if (/_(log|leaves|leaves_flowered)$/.test(b.typeId)) shield(dim, x, y, z);
   changed.set(cell(dim, x, z), system.currentTick);
   if (changed.size > 4000) changed.clear();
@@ -122,7 +132,7 @@ function column(dim, f, x, z) {
       continue;
     }
     const id = b.typeId;
-    if (!CFG.map[id] || (ground >= 3 && !exposed(dim, x, y, z))) continue;
+    if (!coverOf(id) || (ground >= 3 && !exposed(dim, x, y, z))) continue;
     if (infect(dim, x, y, z) && !id.includes("leaves") && !id.endsWith("_log")) ground++;
   }
 }
@@ -144,7 +154,7 @@ function sweep() {
     for (let n = 0; n < 60 * speed; n++) {
       const x = Math.floor(l.x) + rnd(25) - 12, y = Math.floor(l.y) + rnd(16) - 9, z = Math.floor(l.z) + rnd(25) - 12;
       const b = blockAt(dim, x, y, z);
-      if (!b || !CFG.map[b.typeId] || !near.some((f) => Math.hypot(x - f.x, z - f.z) <= f.r)) continue;
+      if (!b || !coverOf(b.typeId) || !near.some((f) => Math.hypot(x - f.x, z - f.z) <= f.r)) continue;
       if (exposed(dim, x, y, z)) infect(dim, x, y, z);
     }
   }
@@ -407,10 +417,10 @@ function form(title, body, main) { return new ActionFormData().title(msg(UI, mai
 async function menu(p) {
   const r = await form({ text: "Overgrown Vegetation" }, msg(tr("ph" + phase()), "\n§7", tr("note")), true)
     .button(tr("meter"), "textures/items/ovbu_spore_meter")
-    .button(tr("bestiary"), "textures/items/ovbu_egg_falcimnes")
-    .button(tr("guide"), "textures/items/ovbu_cure_draught")
-    .button(tr("settings"), "textures/items/ovbu_spore")
-    .button(tr("credits"), "textures/ui/ovbu_credits")
+    .button(tr("bestiary"), "textures/items/ovbu_scythe_blade")
+    .button(tr("guide"), "textures/items/ovbu_plant_fiber")
+    .button(tr("settings"), "textures/items/ovbu_conduit_engine")
+    .button(tr("credits"), "textures/items/ovbu_root_crystal")
     .show(p);
   if (r.canceled) return;
   if (r.selection === 0) return meterMenu(p);
@@ -441,7 +451,7 @@ async function meterMenu(p) {
 const mobName = (m) => ({ translate: `entity.${m.id}.name` });
 async function bestiary(p) {
   const f = form(tr("bestiary"), "");
-  CFG.bestiary.forEach((g) => f.button(msg(tr("g" + g.g), ` §7(${g.mobs.length})`), g.mobs[0].icon));
+  CFG.bestiary.forEach((g) => f.button(msg(tr("g" + g.g), ` §7(${g.mobs.length})`), ["scythe_blade", "scaled_hide", "spore_sac", "hydraulic_spine", "egg_sac", "heat_sac", "silk_gland"].map((t) => "textures/items/ovbu_" + t)[g.g % 7]));
   const r = await f.button(tr("back")).show(p);
   if (r.canceled) return;
   const g = CFG.bestiary[r.selection];
@@ -666,6 +676,8 @@ async function research(p, bench) {
   const req = NODES.find((x) => x.id === n.need[0]);
   if (req && !st.done.includes(req.id)) parts.push("§c", { translate: "ovbu.ui.requires", with: { rawtext: [req.name] } }, "§r\n");
   n.near.forEach((id) => parts.push("§7", { translate: "ovbu.ui.near", with: { rawtext: [blockName(id)] } }, "§r\n"));
+  const gain = { t1_fiber: blockName("research_lens"), t2_lens: itemName("wither_draught"), t2_ore: blockName("ley_resonator") }[n.id];
+  if (gain) parts.push("§b", { translate: "ovbu.ui.unlocks", with: { rawtext: [gain] } }, "§r\n");
   if (done) parts.push("§a", tr("rdone"));
   const f2 = form(n.name, msg(...parts));
   const can = !done && !st.active;
@@ -736,3 +748,63 @@ system.runInterval(() => {
     system.runTimeout(() => { if (p.isValid) sendHorde(p, 16); }, 400);
   } else sendHorde(p, phase() >= 3 ? 10 : 6);
 }, 100);
+
+// ---------- Energia ley: a Bomba rende perto de uma linha ley e alimenta as Estacas ----------
+const leyDist = (x, z) => {
+  const off = (v) => Math.abs(((v % 192) + 192) % 192 - 96);
+  return Math.round(Math.min(off(x + 40 * Math.sin(z / 61)), off(z + 40 * Math.sin(x / 73))));
+};
+const devs = () => JSON.parse(world.getDynamicProperty(NS + ":ley") ?? "[]");
+const devsSave = (v) => world.setDynamicProperty(NS + ":ley", JSON.stringify(v));
+const sameAt = (a, d, l) => a.d === d && a.x === l.x && a.y === l.y && a.z === l.z;
+function register(block) {
+  const all = devs(), l = block.location, d = block.dimension.id;
+  let dev = all.find((a) => sameAt(a, d, l));
+  if (!dev) { dev = { t: block.typeId, d, x: l.x, y: l.y, z: l.z, fe: 0 }; all.push(dev); devsSave(all.slice(-48)); }
+  return dev;
+}
+world.afterEvents.playerPlaceBlock?.subscribe((ev) => {
+  if (ev.block.typeId === NS + ":ley_pump" || ev.block.typeId === NS + ":ley_stake") register(ev.block);
+});
+system.beforeEvents.startup.subscribe((ev) => {
+  ev.blockComponentRegistry.registerCustomComponent(NS + ":ley", {
+    onPlayerInteract: (e) => {
+      if (!e.player) return;
+      const dev = register(e.block), p = e.player;
+      if (e.block.typeId === NS + ":ley_pump")
+        p.sendMessage(msg("§b", { translate: "ovbu.ui.lydist", with: [String(leyDist(dev.x, dev.z))] }, "\n§e", { translate: "ovbu.ui.lypow", with: [String(Math.floor(dev.fe))] }, "\n§7", tr("pumpinfo")));
+      else p.sendMessage(msg(wards.some((w) => sameAt(w, dev.d, dev)) ? "§a" : "§c", tr(wards.some((w) => sameAt(w, dev.d, dev)) ? "stkon" : "stkoff")));
+    },
+  });
+});
+system.runInterval(() => {
+  let all = devs();
+  if (!all.length) { wards = []; return; }
+  // tira do registro o que foi quebrado
+  all = all.filter((a) => { const b = blockAt(world.getDimension(a.d), a.x, a.y, a.z); return !b || b.typeId === a.t; });
+  for (const a of all) if (a.t === NS + ":ley_pump") a.fe = Math.min(20000, a.fe + 40 * 20 * Math.max(0.05, 1 - leyDist(a.x, a.z) / 96));
+  wards = all.filter((s) => {
+    if (s.t !== NS + ":ley_stake") return false;
+    const pump = all.find((a) => a.t === NS + ":ley_pump" && a.d === s.d && a.fe >= 40 && Math.hypot(a.x - s.x, a.z - s.z) <= 24);
+    if (pump) pump.fe -= 40;
+    return !!pump;
+  });
+  devsSave(all);
+}, 20);
+// Flores Ley nascem sobre as linhas, perto de quem passa
+system.runInterval(() => {
+  for (const p of world.getAllPlayers()) {
+    if (p.dimension.id !== "minecraft:overworld") continue;
+    for (let n = 0; n < 40; n++) {
+      const x = Math.floor(p.location.x) + rnd(49) - 24, z = Math.floor(p.location.z) + rnd(49) - 24;
+      if (leyDist(x, z) > 2) continue;
+      try {
+        const top = p.dimension.getTopmostBlock({ x, z });
+        if (!top || !/grass_block$|dirt|podzol/.test(top.typeId)) continue;
+        const above = blockAt(p.dimension, x, top.location.y + 1, z);
+        if (above?.isAir && Math.random() < 0.15) above.setType(NS + ":ley_flower");
+      } catch {}
+      break;
+    }
+  }
+}, 200);

@@ -10,7 +10,8 @@ names = {k: v for k, v in base.items() if 'itemGroup' not in k and not k.startsw
 EXTRA = {'tile.ovbu:overgrown_stairs.name': 'Escada Coberta', 'tile.ovbu:overgrown_stone_stairs.name': 'Escada de Bloco Coberto',
          'tile.ovbu:overgrown_slab.name': 'Laje Coberta', 'tile.ovbu:overgrown_block_slab.name': 'Laje de Bloco Coberto',
          'tile.ovbu:research_bench.name': 'Bancada de Pesquisa', 'tile.ovbu:research_lens.name': 'Lente e Alambique',
-         'tile.ovbu:ley_resonator.name': 'Ressonador Ley'}
+         'tile.ovbu:ley_resonator.name': 'Ressonador Ley',
+         'tile.ovbu:ley_pump.name': 'Bomba Ley', 'tile.ovbu:ley_stake.name': 'Estaca Ley'}
 uniq = list(dict.fromkeys(v for k, v in names.items() if k not in EXTRA))
 assert len(uniq) == len(PT), (len(uniq), len(PT))
 ptmap = dict(zip(uniq, PT))

@@ -721,9 +721,22 @@ def img(name, size, fill, edge, inner):
     d_.rectangle([1, 1, size[0]-2, size[1]-2], fill=inner); d_.rectangle([3, 3, size[0]-4, size[1]-4], fill=fill)
     os.makedirs(f'{RP}/textures/ui', exist_ok=True); im.save(f'{RP}/textures/ui/{name}.png')
     w(f'{RP}/textures/ui/{name}.json', {'nineslice_size': 4, 'base_size': list(size)})
-img('ovbu_panel', (16, 16), (14, 26, 16, 245), (6, 10, 6, 255), (110, 160, 70, 255))
-img('ovbu_button', (16, 16), (34, 62, 34, 255), (6, 10, 6, 255), (74, 110, 56, 255))
-img('ovbu_hover', (16, 16), (62, 112, 48, 255), (6, 10, 6, 255), (190, 235, 120, 255))
+# interface pintada com as texturas do próprio mod (nada gerado)
+def tile(name, size, src, shade, border, light=None):
+    t_ = Image.open(f'{HERE}/jar/assets/overgrown_vegetation/textures/block/{src}.png').convert('RGB').crop((0, 0, 16, 16))
+    t_ = t_.point(lambda v: int(v * shade))
+    im = Image.new('RGBA', size)
+    for x in range(0, size[0], 16):
+        for y in range(0, size[1], 16): im.paste(t_, (x, y))
+    d_ = ImageDraw.Draw(im); W_, H_ = size
+    d_.rectangle([0, 0, W_-1, H_-1], outline=(8, 10, 6, 255))
+    d_.line([1, 1, W_-2, 1], fill=border); d_.line([1, 1, 1, H_-2], fill=border)
+    d_.line([1, H_-2, W_-2, H_-2], fill=(16, 22, 10, 255)); d_.line([W_-2, 1, W_-2, H_-2], fill=(16, 22, 10, 255))
+    if light: d_.rectangle([2, 2, W_-3, H_-3], outline=light)
+    os.makedirs(f'{RP}/textures/ui', exist_ok=True); im.save(f'{RP}/textures/ui/{name}.png')
+tile('ovbu_panel', (260, 200), 'overgrown_block', 0.34, (122, 150, 70, 255), (48, 66, 30, 255))
+tile('ovbu_button', (236, 30), 'overgrown_planks', 0.62, (116, 140, 70, 255))
+tile('ovbu_hover', (236, 30), 'overgrown_planks', 1.0, (206, 236, 120, 255), (206, 236, 120, 255))
 def state(tex):
     return {'type': 'image', 'texture': f'textures/ui/{tex}', 'size': ['100%', '100%'], 'controls': [
         {'ic': {'type': 'image', 'size': [24, 24], 'anchor_from': 'left_middle', 'anchor_to': 'left_middle', 'offset': [4, 0], 'layer': 2,
@@ -747,7 +760,7 @@ w(f'{RP}/ui/server_form.json', {
       'bindings': [{'binding_type': 'collection_details', 'binding_collection_name': 'form_buttons'}]},
   'ovbu_row': {'type': 'panel', 'size': ['100%', 32], 'controls': [{'b@server_form.ovbu_button': {}}]},
   'ovbu_content': {'type': 'stack_panel', 'orientation': 'vertical', 'size': ['100%', '100%c'], 'anchor_from': 'top_left', 'anchor_to': 'top_left', 'controls': [
-      {'banner': {'type': 'image', 'texture': 'textures/ui/ovbu_banner', 'size': [228, 71], 'layer': 3,
+      {'banner': {'type': 'image', 'texture': 'textures/ui/ovbu_banner', 'size': [228, 32], 'layer': 3,
           'bindings': [{'binding_name': '#title_text'},
                        {'binding_type': 'view', 'source_property_name': "(not ((#title_text - '§o§h§r') = #title_text))", 'target_property_name': '#visible'}]}},
       {'body_wrap': {'type': 'panel', 'size': ['100%', '100%c + 8px'], 'controls': [
@@ -780,9 +793,7 @@ bp_h = json.load(open(f'{BP}/manifest.json', encoding='utf-8'))['header']
 def mutual(d_):
     d_['dependencies'] = [{'uuid': bp_h['uuid'], 'version': bp_h['version']}]
 patch(f'{RP}/manifest.json', mutual)
-cover = Image.open(HERE + '/capa_usuario.png').convert('RGBA').resize((512, 512), Image.LANCZOS)
-os.makedirs(f'{RP}/textures/ui', exist_ok=True)
-cover.crop((0, 40, 512, 200)).save(f'{RP}/textures/ui/ovbu_banner.png')
+tile('ovbu_banner', (228, 32), 'overgrown_grass_block_side' if os.path.exists(f'{HERE}/jar/assets/overgrown_vegetation/textures/block/overgrown_grass_block_side.png') else 'overgrown_block', 1.0, (30, 44, 16, 255))
 
 credit = ('Overgrown Vegetation: Bedrock Unofficial Port\nMod original, modelos, texturas e sons: yayuy\n'
           'https://github.com/yayuy-01/overgrown-vegetation\nPort feito por Hkfatal com permissão da autoria original (Discord, 28/12/2026).\n'
